@@ -58,6 +58,9 @@ updates:
       pip-major:
         update-types:
           - "major"
+    ignore:
+      - dependency-name: "sentry-sdk[django]"
+      - dependency-name: "sentry-sdk[celery]"
     commit-message:
       prefix: "dependabot chore backend "
       include: "scope"

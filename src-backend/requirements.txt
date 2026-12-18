@@ -12,8 +12,8 @@ flower
 redis
 django-redis
 django-celery-beat
-sentry-sdk[django]<3
-sentry-sdk[celery]<3
+sentry-sdk[django]<4
+sentry-sdk[celery]<4
 openai
 packaging
 gevent

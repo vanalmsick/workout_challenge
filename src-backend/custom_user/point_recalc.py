@@ -41,12 +41,19 @@ def recalc_points(self):
         grouped_tasks = list(all_tasks.values('user', 'goal').annotate(start_datetime=Min('start_datetime')))
 
         for task_group in grouped_tasks:
+            # The limits per day and week depend on the earlier workouts of the same week, so
+            # replay it from its start (Monday, in UTC like the days and weeks of the Scorer).
+            start_datetime = task_group['start_datetime']
+            week_start = (start_datetime - datetime.timedelta(days=start_datetime.weekday())).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            )
+
             points_lst = (
                 Points.objects
                 .filter(
                     goal=task_group['goal'],
                     workout__user=task_group['user'],
-                    workout__start_datetime__gte=task_group['start_datetime'],
+                    workout__start_datetime__gte=week_start,
                 )
                 # select_related pulls the workout in the same query. Without it, Scorer's
                 # points.workout access fired one extra query per row and kept every fetched

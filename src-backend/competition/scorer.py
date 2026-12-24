@@ -129,9 +129,10 @@ def trigger_competition_change(instance, new, changes):
             # add point entries before changes['start_date'][0] till [1]
             for goal in instance.activitygoal_set.all():
                 for workout in Workout.objects.filter(start_datetime__gte=changes['start_date'][1], start_datetime__lte=changes['start_date'][0], user__in=instance.user.all()):
-                    points = _calculate_points_raw(goal=goal, workout=workout, user=workout.user)
-                    Points(goal=goal, workout=workout, points_raw=points, points_capped=points).save()
-                    RecalcRequest(user=workout.user, goal=goal, start_datetime=workout.start_datetime).save()
+                    if goal.count_steps_as_walks or workout.sport_type != 'Steps':
+                        points = _calculate_points_raw(goal=goal, workout=workout, user=workout.user)
+                        Points(goal=goal, workout=workout, points_raw=points, points_capped=points).save()
+                        RecalcRequest(user=workout.user, goal=goal, start_datetime=workout.start_datetime).save()
             print(f"Competition ({instance.pk}) start_date was extended from {changes['start_date'][0]} to {changes['start_date'][1]} triggering point cap recalc")
         else:
             # remove point entries before changes['start_date'][1]
@@ -151,13 +152,14 @@ def trigger_competition_change(instance, new, changes):
             # add point entries after changes['end_date'][0] till [1]
             for goal in instance.activitygoal_set.all():
                 for workout in Workout.objects.filter(start_datetime__gte=changes['end_date'][0] + datetime.timedelta(days=1), start_datetime__lte=changes['end_date'][1] + datetime.timedelta(days=1), user__in=instance.user.all()):
-                    points = _calculate_points_raw(goal=goal, workout=workout, user=workout.user)
-                    Points(goal=goal, workout=workout, points_raw=points, points_capped=points).save()
-                    RecalcRequest(user=workout.user, goal=goal, start_datetime=workout.start_datetime).save()
+                    if goal.count_steps_as_walks or workout.sport_type != 'Steps':
+                        points = _calculate_points_raw(goal=goal, workout=workout, user=workout.user)
+                        Points(goal=goal, workout=workout, points_raw=points, points_capped=points).save()
+                        RecalcRequest(user=workout.user, goal=goal, start_datetime=workout.start_datetime).save()
             print(f"Competition ({instance.pk}) end_date was extended from {changes['end_date'][0]} to {changes['end_date'][1]} triggering point cap recalc")
         else:
-            # remove point entries after changes['end_date'][1]
-            Points.objects.filter(goal__competition=instance, workout__start_datetime__gt=changes['end_date'][1]).delete()
+            # remove point entries after changes['end_date'][1], which is the last day that still counts
+            Points.objects.filter(goal__competition=instance, workout__start_datetime__gt=changes['end_date'][1] + datetime.timedelta(days=1)).delete()
             print(f"Competition ({instance.pk}) end_date was shortened from {changes['end_date'][0]} to {changes['end_date'][1]} NOT triggering point cap recalc")
 
         trigger_recalc_points()
@@ -178,8 +180,9 @@ def trigger_user_change(instance, new, changes):
                 workout_lst = Workout.objects.filter(user=instance, start_datetime__gte=competition.start_date, start_datetime__lte=competition.end_date + datetime.timedelta(days=1))
                 for goal in competition.activitygoal_set.all():
                     for workout in workout_lst:
-                        points = _calculate_points_raw(goal=goal, workout=workout, user=instance)
-                        Points(goal=goal, workout=workout, points_raw=points, points_capped=points).save()
+                        if goal.count_steps_as_walks or workout.sport_type != 'Steps':
+                            points = _calculate_points_raw(goal=goal, workout=workout, user=instance)
+                            Points(goal=goal, workout=workout, points_raw=points, points_capped=points).save()
                     RecalcRequest(user=instance, goal=goal, start_datetime=competition.start_date).save()
             print(f"User ({instance.pk}) join competitions {changes['my_competitions'][1]} triggering point cap recalc")
         else:

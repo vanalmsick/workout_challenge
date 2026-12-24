@@ -1,3 +1,79 @@
+import datetime
+from unittest import mock
+
+from django.core.cache import cache
 from django.test import TestCase
 
-# Create your tests here.
+from competition.models import ActivityGoal, Competition
+from custom_user.models import CustomUser
+from workouts.models import Workout
+
+
+class CountedWorkoutsTest(TestCase):
+    """ which workouts have points after the competition or its members changed """
+
+    def setUp(self):
+        for task in ('custom_user.point_recalc.recalc_points', 'custom_user.models.welcome_email'):
+            patcher = mock.patch(f'{task}.apply_async')
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(cache.clear)
+
+        self.owner = self.add_user('owner@example.com')
+        self.competition = Competition.objects.create(
+            owner=self.owner,
+            name='Test',
+            start_date=datetime.date(2026, 6, 10),
+            end_date=datetime.date(2026, 6, 20),
+        )
+        self.competition.activitygoal_set.all().delete()
+
+    def add_user(self, email):
+        return CustomUser.objects.create(email=email, first_name='Test', last_name='User')
+
+    def add_goal(self, **kwargs):
+        return ActivityGoal.objects.create(competition=self.competition, name='Exercise', metric='min', goal=100, **kwargs)
+
+    def add_workout(self, user, day, hour=12, sport_type='Ride', **kwargs):
+        return Workout.objects.create(
+            user=user,
+            sport_type=sport_type,
+            start_datetime=datetime.datetime(2026, 6, day, hour, tzinfo=datetime.timezone.utc),
+            duration=datetime.timedelta(minutes=30),
+            intensity_category=2,
+            **kwargs,
+        )
+
+    def counted(self, goal):
+        return [
+            (i.workout.start_datetime.day, i.workout.sport_type)
+            for i in goal.points_set.select_related('workout').order_by('workout__start_datetime')
+        ]
+
+    def test_shorter_competition_keeps_the_new_last_day(self):
+        goal = self.add_goal()
+        for day in (14, 15, 16):
+            self.add_workout(self.owner, day)
+        self.competition.end_date = datetime.date(2026, 6, 15)
+        self.competition.save()
+        self.assertEqual(self.counted(goal), [(14, 'Ride'), (15, 'Ride')])
+
+    def test_new_member_without_steps(self):
+        goal = self.add_goal(count_steps_as_walks=False)
+        goal_with_steps = self.add_goal(count_steps_as_walks=True)
+        user = self.add_user('user@example.com')
+        self.add_workout(user, 12)
+        self.add_workout(user, 13, sport_type='Steps', steps=10_000)
+        user.my_competitions.add(self.competition)
+        self.assertEqual(self.counted(goal), [(12, 'Ride')])
+        self.assertEqual(self.counted(goal_with_steps), [(12, 'Ride'), (13, 'Steps')])
+
+    def test_longer_competition_without_steps(self):
+        goal = self.add_goal(count_steps_as_walks=False)
+        for day in (5, 25):
+            self.add_workout(self.owner, day)
+            self.add_workout(self.owner, day, sport_type='Steps', steps=10_000)
+        self.competition.start_date = datetime.date(2026, 6, 1)
+        self.competition.end_date = datetime.date(2026, 6, 30)
+        self.competition.save()
+        self.assertEqual(self.counted(goal), [(5, 'Ride'), (25, 'Ride')])

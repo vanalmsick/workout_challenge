@@ -68,6 +68,25 @@ class CountedWorkoutsTest(TestCase):
         self.assertEqual(self.counted(goal), [(12, 'Ride')])
         self.assertEqual(self.counted(goal_with_steps), [(12, 'Ride'), (13, 'Steps')])
 
+    def raw_points(self, goal):
+        return [float(i.points_raw) for i in goal.points_set.order_by('workout__start_datetime')]
+
+    def test_changed_goal_target(self):
+        goal = self.add_goal()
+        self.add_workout(self.owner, 12)
+        self.assertEqual(self.raw_points(goal), [30])
+        goal.goal = 50
+        goal.save()
+        self.assertEqual(self.raw_points(goal), [60])
+
+    def test_changed_goal_metric(self):
+        goal = self.add_goal()
+        self.add_workout(self.owner, 12)
+        goal.metric = 'num'
+        goal.goal = 2
+        goal.save()
+        self.assertEqual(self.raw_points(goal), [50])
+
     def test_longer_competition_without_steps(self):
         goal = self.add_goal(count_steps_as_walks=False)
         for day in (5, 25):

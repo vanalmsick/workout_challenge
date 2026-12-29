@@ -35,7 +35,10 @@ def recalc_points(self):
         Points = apps.get_model('competition', 'Points')
         RecalcRequest = apps.get_model('custom_user', 'RecalcRequest')
 
-        all_tasks = RecalcRequest.objects.filter(done=False)
+        # Only the requests made until now are done below: the ones that workouts saved meanwhile
+        # make have to stay for the next run, so they are not deleted at the end.
+        task_ids = list(RecalcRequest.objects.filter(done=False).values_list('pk', flat=True))
+        all_tasks = RecalcRequest.objects.filter(pk__in=task_ids)
         # Materialise the grouping now: the queryset is re-evaluated in the return statement
         # below, which happens *after* all_tasks.delete() and would otherwise come back empty.
         grouped_tasks = list(all_tasks.values('user', 'goal').annotate(start_datetime=Min('start_datetime')))

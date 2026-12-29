@@ -6,7 +6,7 @@ from django.test import TestCase
 
 from competition.models import ActivityGoal, Competition
 from custom_user.models import CustomUser
-from custom_user.point_recalc import recalc_points
+from custom_user.point_recalc import Scorer, recalc_points
 from workouts.models import Workout
 
 
@@ -68,6 +68,27 @@ class RecalcPointsTest(TestCase):
         self.add_workout(day=7, hour=18, minutes=60)
         self.add_workout(day=8, hour=8, minutes=60)
         self.assertEqual(self.points(goal), [60, 40, 60])
+
+    def test_workout_added_during_a_recalc(self):
+        goal = self.add_goal(max_per_day=60)
+        calculate_points = Scorer.calculate_points
+
+        def add_a_workout_meanwhile(scorer, points):
+            if not Workout.objects.filter(start_datetime__hour=18).exists():
+                Workout.objects.create(
+                    user=self.user,
+                    sport_type='Run',
+                    start_datetime=datetime.datetime(2026, 6, 2, 18, tzinfo=datetime.timezone.utc),
+                    duration=datetime.timedelta(minutes=45),
+                    intensity_category=2,
+                )
+            return calculate_points(scorer, points)
+
+        with mock.patch.object(Scorer, 'calculate_points', autospec=True, side_effect=add_a_workout_meanwhile):
+            self.add_workout(day=2, hour=8, minutes=45)
+        # the run that follows also caps the workout that was added meanwhile
+        recalc_points()
+        self.assertEqual(self.points(goal), [45, 15])
 
     def test_workout_moved_to_an_earlier_day(self):
         goal = self.add_goal(max_per_day=60)

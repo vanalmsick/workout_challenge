@@ -112,6 +112,13 @@ def trigger_goal_change(instance, new, changes):
                 else:
                     for point in instance.points_set.filter(workout__sport_type='Steps'):
                         point.delete()
+            if 'goal' in changes or 'metric' in changes:
+                # the raw points of a workout are a share of the goal, so they change with it
+                for point in instance.points_set.select_related('workout__user'):
+                    points = _calculate_points_raw(goal=instance, workout=point.workout, user=point.workout.user)
+                    setattr(point, 'points_raw', points)
+                    setattr(point, 'points_capped', points)
+                    point.save()
             for user in instance.competition.user.all():
                 RecalcRequest(user=user, goal=instance, start_datetime=instance.competition.start_date).save()
 

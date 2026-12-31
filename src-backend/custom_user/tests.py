@@ -3,9 +3,10 @@ from unittest import mock
 
 from django.core.cache import cache
 from django.test import TestCase
+from rest_framework.test import APIClient
 
 from competition.models import ActivityGoal, Competition
-from custom_user.models import CustomUser
+from custom_user.models import CustomUser, RecalcRequest
 from custom_user.point_recalc import Scorer, recalc_points
 from workouts.models import Workout
 
@@ -98,3 +99,79 @@ class RecalcPointsTest(TestCase):
         workout.save()
         recalc_points()
         self.assertEqual(self.points(goal), [45, 15])
+
+    def test_goal_that_fails_does_not_stop_the_others(self):
+        broken_goal = self.add_goal(max_per_day=60)
+        goal = self.add_goal(max_per_day=60)
+        # existing entries can still have a target of 0, update() skips the validation like they did
+        ActivityGoal.objects.filter(pk=broken_goal.pk).update(goal=0)
+        with self.assertLogs('custom_user.point_recalc', level='ERROR'):
+            self.add_workout(day=2, hour=8, minutes=45)
+            self.add_workout(day=2, hour=18, minutes=45)
+        self.assertEqual(self.points(goal), [45, 15])
+        # only the requests of the failed goal are left for the next run
+        self.assertEqual(set(RecalcRequest.objects.values_list('goal', flat=True)), {broken_goal.pk})
+
+        broken_goal = ActivityGoal.objects.get(pk=broken_goal.pk)
+        broken_goal.goal = 100
+        broken_goal.save()
+        recalc_points()
+        self.assertEqual(self.points(broken_goal), [45, 15])
+        self.assertFalse(RecalcRequest.objects.exists())
+
+
+class UserApiTest(TestCase):
+    """ what users can see and change of the other participants of their competitions """
+
+    def setUp(self):
+        for task in ('custom_user.point_recalc.recalc_points', 'custom_user.models.welcome_email'):
+            patcher = mock.patch(f'{task}.apply_async')
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(cache.clear)
+
+        self.user = CustomUser.objects.create(email='user@example.com', first_name='Test', last_name='User')
+        self.other = CustomUser.objects.create(email='other@example.com', first_name='Other', last_name='User')
+        self.stranger = CustomUser.objects.create(email='stranger@example.com', first_name='Stranger', last_name='User')
+        competition = Competition.objects.create(
+            owner=self.other,
+            name='Test',
+            start_date=datetime.date(2026, 6, 1),
+            end_date=datetime.date(2026, 6, 30),
+        )
+        self.user.my_competitions.add(competition)
+
+        self.client = APIClient()
+        self.client.force_authenticate(self.user)
+
+    def test_other_users_cannot_be_opened_changed_or_deleted(self):
+        for user, status_code in ((self.other, 403), (self.stranger, 404)):
+            url = f'/api/user/{user.pk}/'
+            username = user.username
+            with self.subTest(user=user.email):
+                self.assertEqual(self.client.get(url).status_code, status_code)
+                self.assertEqual(self.client.patch(url, {'username': 'changed'}).status_code, status_code)
+                self.assertEqual(self.client.put(url, {'username': 'changed'}).status_code, status_code)
+                self.assertEqual(self.client.delete(url).status_code, status_code)
+                user.refresh_from_db()
+                self.assertEqual(user.username, username)
+
+    def test_own_account_by_me_and_by_id(self):
+        for lookup in ('me', self.user.pk):
+            url = f'/api/user/{lookup}/'
+            with self.subTest(lookup=lookup):
+                self.assertEqual(self.client.get(url).json()['email'], 'user@example.com')
+                response = self.client.patch(url, {'username': f'new-{lookup}'})
+                self.assertEqual(response.status_code, 200)
+                self.user.refresh_from_db()
+                self.assertEqual(self.user.username, f'new-{lookup}')
+        # the settings form deletes the account by its id
+        self.assertEqual(self.client.delete(f'/api/user/{self.user.pk}/').status_code, 204)
+        self.assertFalse(CustomUser.objects.filter(email='user@example.com').exists())
+
+    def test_personal_goals_are_only_visible_to_the_user(self):
+        users = {i['id']: i for i in self.client.get('/api/user/').json()}
+        self.assertEqual(set(users), {self.user.pk, self.other.pk})
+        for field in ('goal_active_days', 'goal_workout_minutes', 'goal_distance'):
+            self.assertIn(field, users[self.user.pk])
+            self.assertNotIn(field, users[self.other.pk])

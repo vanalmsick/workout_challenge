@@ -4,7 +4,7 @@ from decimal import Decimal
 from django.db import models
 from django.db.models.signals import post_save
 from django.dispatch import receiver
-from django.core.validators import MinLengthValidator, RegexValidator
+from django.core.validators import MinLengthValidator, MinValueValidator, RegexValidator
 from django.core.exceptions import ValidationError
 
 from workouts.models import Workout, SPORT_TYPE_GROUPS, SPORT_TYPES
@@ -166,17 +166,18 @@ class ActivityGoal(models.Model):
     name = models.CharField(null=False, max_length=60)
 
     metric = models.CharField(null=False, max_length=4, choices=COMPETITION_METRCIS)
-    goal = models.DecimalField(null=False, max_digits=10, decimal_places=2)
+    # The points are a share of the goal: 0 can't be scored and tiny values exceed the max_digits of Points
+    goal = models.DecimalField(null=False, max_digits=10, decimal_places=2, validators=[MinValueValidator(1)])
     period = models.CharField(null=False, max_length=12, default='day', choices=POINT_REF_PERIODS)
 
     count_steps_as_walks = models.BooleanField(default=True)
 
-    min_per_workout = models.DecimalField(null=True, blank=True, max_digits=10, decimal_places=2)
-    max_per_workout = models.DecimalField(null=True, blank=True, max_digits=10, decimal_places=2)
-    min_per_day = models.DecimalField(null=True, blank=True, max_digits=10, decimal_places=2)
-    max_per_day = models.DecimalField(null=True, blank=True, max_digits=10, decimal_places=2)
-    min_per_week = models.DecimalField(null=True, blank=True, max_digits=10, decimal_places=2)
-    max_per_week = models.DecimalField(null=True, blank=True, max_digits=10, decimal_places=2)
+    min_per_workout = models.DecimalField(null=True, blank=True, max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
+    max_per_workout = models.DecimalField(null=True, blank=True, max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
+    min_per_day = models.DecimalField(null=True, blank=True, max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
+    max_per_day = models.DecimalField(null=True, blank=True, max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
+    min_per_week = models.DecimalField(null=True, blank=True, max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
+    max_per_week = models.DecimalField(null=True, blank=True, max_digits=10, decimal_places=2, validators=[MinValueValidator(0)])
 
     def __str__(self):
         """str print-out of model entry"""

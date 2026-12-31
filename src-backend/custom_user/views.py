@@ -85,7 +85,10 @@ class CustomUserViewSet(viewsets.ModelViewSet):
         if str(lookup_value).lower() in ['me', 'my', 'myself', 'i']:
             lookup_value = self.request.user.id
 
-        return get_object_or_404(self.get_queryset(), pk=lookup_value)
+        obj = get_object_or_404(self.get_queryset(), pk=lookup_value)
+        # DRF's own get_object() does this check - without it participants could edit and delete each other's accounts
+        self.check_object_permissions(self.request, obj)
+        return obj
 
 
 class PasswordResetView(APIView):

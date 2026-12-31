@@ -85,6 +85,9 @@ class CustomUserSerializer(serializers.ModelSerializer):
             rep.pop('gender', None)
             rep.pop('password', None)
             rep.pop('strava_last_synced_at', None)
+            rep.pop('goal_active_days', None)
+            rep.pop('goal_workout_minutes', None)
+            rep.pop('goal_distance', None)
 
             if not rep['strava_allow_follow']:
                 rep.pop('strava_athlete_id', None)

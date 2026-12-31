@@ -119,3 +119,30 @@ class CountedWorkoutsTest(TestCase):
         self.assertEqual(self.feed_strava_ids(member), {**both, self.owner.pk: None})
         # users still get the id of their own workouts
         self.assertEqual(self.feed_strava_ids(self.owner), both)
+
+    def test_goal_values_have_a_minimum(self):
+        goal = self.add_goal()
+        client = APIClient()
+        client.force_authenticate(self.owner)
+        for field, value, status_code in (
+            ('goal', 0, 400),
+            ('goal', -100, 400),
+            ('goal', '0.01', 400),
+            ('goal', 1, 200),
+            ('min_per_workout', -1, 400),
+            ('max_per_day', -1, 400),
+            ('max_per_week', 0, 200),
+        ):
+            with self.subTest(field=field, value=value):
+                response = client.patch(f'/api/goal/{goal.pk}/', {field: value})
+                self.assertEqual(response.status_code, status_code)
+                if status_code == 400:
+                    self.assertEqual(list(response.json()), [field])
+        response = client.post('/api/goal/', {'competition': self.competition.pk, 'name': 'Zero', 'metric': 'min', 'goal': 0})
+        self.assertEqual(response.status_code, 400)
+
+    def test_existing_goal_without_a_target_does_not_block_workouts(self):
+        goal = self.add_goal()
+        ActivityGoal.objects.filter(pk=goal.pk).update(goal=0)
+        self.add_workout(self.owner, 12)
+        self.assertEqual(self.raw_points(goal), [0])

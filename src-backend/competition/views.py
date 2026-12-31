@@ -241,6 +241,11 @@ class FeedQueryView(APIView):
 
         grouped_points = {i['workout']: i for i in all_points.values('workout__user', 'workout__user__username', 'workout__user__strava_allow_follow', 'workout', 'workout__sport_type', 'workout__start_datetime', 'workout__duration', 'workout__steps', 'workout__strava_id', 'award').annotate(points_capped=Sum('points_capped'), points_raw=Sum('points_raw')).order_by('-workout__start_datetime', '-workout__duration', '-workout', '-workout__user')[:limit]}
 
+        # Don't link to the Strava activities of other users who don't allow others to follow them on Strava
+        for i in grouped_points.values():
+            if not i['workout__user__strava_allow_follow'] and i['workout__user'] != request.user.pk:
+                i['workout__strava_id'] = None
+
         # Only pull the per-goal detail rows for the workouts that survived the slice above.
         for i in all_points.filter(workout__in=list(grouped_points.keys())).values('workout', 'id', 'goal', 'goal__name', 'award', 'award__name', 'points_capped', 'points_raw'):
             if 'details' not in grouped_points[i['workout']]:

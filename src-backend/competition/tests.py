@@ -3,6 +3,7 @@ from unittest import mock
 
 from django.core.cache import cache
 from django.test import TestCase
+from rest_framework.test import APIClient
 
 from competition.models import ActivityGoal, Competition
 from custom_user.models import CustomUser
@@ -96,3 +97,25 @@ class CountedWorkoutsTest(TestCase):
         self.competition.end_date = datetime.date(2026, 6, 30)
         self.competition.save()
         self.assertEqual(self.counted(goal), [(5, 'Ride'), (25, 'Ride')])
+
+    def feed_strava_ids(self, user):
+        client = APIClient()
+        client.force_authenticate(user)
+        response = client.get(f'/api/feed/{self.competition.pk}/')
+        self.assertEqual(response.status_code, 200)
+        return {i['workout__user']: i['workout__strava_id'] for i in response.json()}
+
+    def test_feed_strava_id_follows_the_strava_setting(self):
+        self.add_goal()
+        member = self.add_user('member@example.com')
+        member.my_competitions.add(self.competition)
+        self.add_workout(self.owner, 12, strava_id=9876543210)
+        self.add_workout(member, 13, strava_id=9876543211)
+        both = {self.owner.pk: 9876543210, member.pk: 9876543211}
+        self.assertEqual(self.feed_strava_ids(member), both)
+
+        self.owner.strava_allow_follow = False
+        self.owner.save()
+        self.assertEqual(self.feed_strava_ids(member), {**both, self.owner.pk: None})
+        # users still get the id of their own workouts
+        self.assertEqual(self.feed_strava_ids(self.owner), both)

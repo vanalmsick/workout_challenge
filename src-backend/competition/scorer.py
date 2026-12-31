@@ -8,6 +8,11 @@ def _calculate_points_raw(goal, workout, user):
     goal_metric = goal.metric
     goal_target = float(goal.goal)
 
+    # Goals from before the minimum was added can still have a target of 0. The workouts of all participants
+    # are scored here, so an error would stop them from saving their workouts.
+    if goal_target <= 0:
+        return 0
+
     if goal_metric == 'min':
         if workout.duration is None or workout.duration == '':
             points = 0

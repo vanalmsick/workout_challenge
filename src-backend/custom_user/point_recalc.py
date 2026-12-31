@@ -1,4 +1,5 @@
 import datetime
+import logging
 
 from django.db.models import Min
 
@@ -6,6 +7,8 @@ from django.core.cache import cache
 from workout_challenge.celery import app, single_instance
 from django.apps import apps
 from django.contrib.auth import get_user_model
+
+logger = logging.getLogger(__name__)
 
 # How many Points rows to hold in memory at once while replaying a user/goal through the Scorer.
 RECALC_CHUNK_SIZE = 500
@@ -22,6 +25,53 @@ def trigger_recalc_points():
         print('Recalc points task skipped because it was triggered less than 30 seconds ago')
 
 
+def _recalc_task_group(task_group):
+    """ Recalculate points_capped of one user for one goal """
+    ActivityGoal = apps.get_model('competition', 'ActivityGoal')
+    Points = apps.get_model('competition', 'Points')
+
+    # The limits per day and week depend on the earlier workouts of the same week, so
+    # replay it from its start (Monday, in UTC like the days and weeks of the Scorer).
+    start_datetime = task_group['start_datetime']
+    week_start = (start_datetime - datetime.timedelta(days=start_datetime.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+
+    points_lst = (
+        Points.objects
+        .filter(
+            goal=task_group['goal'],
+            workout__user=task_group['user'],
+            workout__start_datetime__gte=week_start,
+        )
+        # select_related pulls the workout in the same query. Without it, Scorer's
+        # points.workout access fired one extra query per row and kept every fetched
+        # Workout alive on the Points instances for the whole loop.
+        .select_related('workout')
+        .order_by('workout__start_datetime')
+    )
+
+    goal = ActivityGoal.objects.get(pk=task_group['goal'])
+
+    scorer = Scorer()
+    scorer.set_goal(goal)
+
+    # .iterator() streams rows in chunks instead of loading (and caching) the entire
+    # result set, and bulk_update writes them back in batches rather than one save() -
+    # one UPDATE - per row. Memory is now bounded by RECALC_CHUNK_SIZE regardless of how
+    # many workouts a competition has accumulated.
+    batch = []
+    for points in points_lst.iterator(chunk_size=RECALC_CHUNK_SIZE):
+        points.points_capped = scorer.calculate_points(points)
+        batch.append(points)
+        if len(batch) >= RECALC_CHUNK_SIZE:
+            Points.objects.bulk_update(batch, ['points_capped'])
+            batch.clear()
+    if batch:
+        Points.objects.bulk_update(batch, ['points_capped'])
+        batch.clear()
+
+
 @app.task(bind=True, time_limit=60 * 30, max_retries=3)  # 30 min time limit
 def recalc_points(self):
     with single_instance('recalc_points', timeout=60 * 30) as got_lock:
@@ -31,8 +81,6 @@ def recalc_points(self):
 
         print('Recalculating points...')
 
-        ActivityGoal = apps.get_model('competition', 'ActivityGoal')
-        Points = apps.get_model('competition', 'Points')
         RecalcRequest = apps.get_model('custom_user', 'RecalcRequest')
 
         # Only the requests made until now are done below: the ones that workouts saved meanwhile
@@ -40,54 +88,23 @@ def recalc_points(self):
         task_ids = list(RecalcRequest.objects.filter(done=False).values_list('pk', flat=True))
         all_tasks = RecalcRequest.objects.filter(pk__in=task_ids)
         # Materialise the grouping now: the queryset is re-evaluated in the return statement
-        # below, which happens *after* all_tasks.delete() and would otherwise come back empty.
+        # below, which happens *after* the requests are deleted and would otherwise come back empty.
         grouped_tasks = list(all_tasks.values('user', 'goal').annotate(start_datetime=Min('start_datetime')))
 
+        failed = set()
         for task_group in grouped_tasks:
-            # The limits per day and week depend on the earlier workouts of the same week, so
-            # replay it from its start (Monday, in UTC like the days and weeks of the Scorer).
-            start_datetime = task_group['start_datetime']
-            week_start = (start_datetime - datetime.timedelta(days=start_datetime.weekday())).replace(
-                hour=0, minute=0, second=0, microsecond=0
-            )
+            # One goal that can't be calculated must not block the points of all other users
+            try:
+                _recalc_task_group(task_group)
+            except Exception:
+                logger.exception('Recalculating points of user %s for goal %s failed', task_group['user'], task_group['goal'])
+                failed.add((task_group['user'], task_group['goal']))
 
-            points_lst = (
-                Points.objects
-                .filter(
-                    goal=task_group['goal'],
-                    workout__user=task_group['user'],
-                    workout__start_datetime__gte=week_start,
-                )
-                # select_related pulls the workout in the same query. Without it, Scorer's
-                # points.workout access fired one extra query per row and kept every fetched
-                # Workout alive on the Points instances for the whole loop.
-                .select_related('workout')
-                .order_by('workout__start_datetime')
-            )
-
-            goal = ActivityGoal.objects.get(pk=task_group['goal'])
-
-            scorer = Scorer()
-            scorer.set_goal(goal)
-
-            # .iterator() streams rows in chunks instead of loading (and caching) the entire
-            # result set, and bulk_update writes them back in batches rather than one save() -
-            # one UPDATE - per row. Memory is now bounded by RECALC_CHUNK_SIZE regardless of how
-            # many workouts a competition has accumulated.
-            batch = []
-            for points in points_lst.iterator(chunk_size=RECALC_CHUNK_SIZE):
-                points.points_capped = scorer.calculate_points(points)
-                batch.append(points)
-                if len(batch) >= RECALC_CHUNK_SIZE:
-                    Points.objects.bulk_update(batch, ['points_capped'])
-                    batch.clear()
-            if batch:
-                Points.objects.bulk_update(batch, ['points_capped'])
-                batch.clear()
-
-        all_tasks.delete()
-        print('All points recalculated.')
-        return [{k: str(v) for k, v in i.items()} for i in grouped_tasks]
+        # The requests of failed groups stay for the next run
+        done_ids = [pk for pk, user, goal in all_tasks.values_list('pk', 'user', 'goal') if (user, goal) not in failed]
+        RecalcRequest.objects.filter(pk__in=done_ids).delete()
+        print(f'All points recalculated{f" except for {len(failed)} failed groups" if failed else ""}.')
+        return [{k: str(v) for k, v in i.items()} for i in grouped_tasks if (i['user'], i['goal']) not in failed]
 
 
 

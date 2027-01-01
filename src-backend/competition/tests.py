@@ -6,7 +6,7 @@ from django.test import TestCase
 from rest_framework.test import APIClient
 
 from competition.models import ActivityGoal, Competition
-from custom_user.models import CustomUser
+from custom_user.models import CustomUser, RecalcRequest
 from workouts.models import Workout
 
 
@@ -97,6 +97,46 @@ class CountedWorkoutsTest(TestCase):
         self.competition.end_date = datetime.date(2026, 6, 30)
         self.competition.save()
         self.assertEqual(self.counted(goal), [(5, 'Ride'), (25, 'Ride')])
+
+    def move(self, workout, day):
+        RecalcRequest.objects.all().delete()
+        workout.start_datetime = workout.start_datetime.replace(day=day)
+        workout.save()
+
+    def recalc_days(self, goal):
+        return {i.start_datetime.day for i in RecalcRequest.objects.filter(goal=goal)}
+
+    def test_workout_moved_out_of_the_competition(self):
+        goal = self.add_goal()
+        workout = self.add_workout(self.owner, 15)
+        for day in (5, 25):
+            with self.subTest(day=day):
+                self.move(workout, 15)
+                self.assertEqual(self.counted(goal), [(15, 'Ride')])
+                self.move(workout, day)
+                self.assertEqual(self.counted(goal), [])
+                self.assertEqual(self.recalc_days(goal), {15})
+
+    def test_workout_moved_into_the_competition(self):
+        goal = self.add_goal()
+        for day, new_day in ((5, 10), (25, 20)):
+            self.move(self.add_workout(self.owner, day), new_day)
+            self.assertIn(new_day, self.recalc_days(goal))
+        self.assertEqual(self.counted(goal), [(10, 'Ride'), (20, 'Ride')])
+        self.assertEqual(self.raw_points(goal), [30, 30])
+
+    def test_steps_moved_into_the_competition(self):
+        goal = self.add_goal(count_steps_as_walks=False)
+        goal_with_steps = self.add_goal(count_steps_as_walks=True)
+        self.move(self.add_workout(self.owner, 5, sport_type='Steps', steps=10_000), 12)
+        self.assertEqual(self.counted(goal), [])
+        self.assertEqual(self.counted(goal_with_steps), [(12, 'Steps')])
+
+    def test_workout_moved_within_the_competition(self):
+        goal = self.add_goal()
+        self.move(self.add_workout(self.owner, 12), 19)
+        self.assertEqual(self.counted(goal), [(19, 'Ride')])
+        self.assertEqual(self.recalc_days(goal), {12, 19})
 
     def feed_strava_ids(self, user):
         client = APIClient()

@@ -47,21 +47,36 @@ def trigger_workout_delete(instance):
     trigger_recalc_points()
 
 
+def _competitions_on_workout_day(instance):
+    """ competitions of the user that are running on the day of the workout - and the parsed start of the workout """
+    start_datetime = datetime.datetime.strptime(instance.start_datetime, '%Y-%m-%dT%H:%M:%SZ') if type(instance.start_datetime) is str else instance.start_datetime
+    return instance.user.my_competitions.filter(start_date__lte=start_datetime, end_date__gte=start_datetime), start_datetime
+
+
 def trigger_workout_change(instance, new, changes):
 
+    Points = apps.get_model('competition', 'Points')
     RecalcRequest = apps.get_model('custom_user', 'RecalcRequest')
 
-    if new:
-        # newly created workout - add point entries
-        Points = apps.get_model('competition', 'Points')
-        start_datetime = datetime.datetime.strptime(instance.start_datetime, '%Y-%m-%dT%H:%M:%SZ') if type(instance.start_datetime) is str else instance.start_datetime
-        for competition in instance.user.my_competitions.filter(start_date__lte=start_datetime, end_date__gte=start_datetime):
-            for goal in competition.activitygoal_set.all():
+    if not new and 'start_datetime' in changes:
+        # the workout was moved - remove the point entries of competitions that don't include the new day
+        competitions, _ = _competitions_on_workout_day(instance)
+        for points in instance.points_set.filter(goal__isnull=False).exclude(goal__competition__in=competitions):
+            RecalcRequest(user=instance.user, goal=points.goal, start_datetime=changes['start_datetime'][0]).save()
+            points.delete()
+
+    if new or 'start_datetime' in changes:
+        # newly created or moved workout - add missing point entries
+        competitions, start_datetime = _competitions_on_workout_day(instance)
+        goals_with_points = set(instance.points_set.values_list('goal', flat=True))
+        for competition in competitions:
+            for goal in competition.activitygoal_set.exclude(pk__in=goals_with_points):
                 if goal.count_steps_as_walks or instance.sport_type != 'Steps':
                     points = _calculate_points_raw(goal=goal, workout=instance, user=instance.user)
                     Points(goal=goal, workout=instance, points_raw=points, points_capped=points).save()
                     RecalcRequest(user=instance.user, goal=goal, start_datetime=start_datetime).save()
-    else:
+
+    if not new:
         # updated existing workout
         # check if relevant field was changed
         metric_change_lst = []

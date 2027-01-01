@@ -3,9 +3,11 @@ from unittest import mock
 
 from django.core.cache import cache
 from django.test import TestCase
+from django.utils import timezone
 from rest_framework.test import APIClient
 
 from competition.models import ActivityGoal, Competition
+from custom_user.emails.celery_emails import weekly_email
 from custom_user.models import CustomUser, RecalcRequest
 from custom_user.point_recalc import Scorer, recalc_points
 from workouts.models import Workout
@@ -175,3 +177,44 @@ class UserApiTest(TestCase):
         for field in ('goal_active_days', 'goal_workout_minutes', 'goal_distance'):
             self.assertIn(field, users[self.user.pk])
             self.assertNotIn(field, users[self.other.pk])
+
+
+class LongDurationTest(TestCase):
+    """ durations of 24 hours and more """
+
+    def setUp(self):
+        for task in ('custom_user.point_recalc.recalc_points', 'custom_user.models.welcome_email'):
+            patcher = mock.patch(f'{task}.apply_async')
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        self.addCleanup(cache.clear)
+        self.user = CustomUser.objects.create(email='user@example.com', first_name='Test', last_name='User')
+
+    def add_ride(self, hours, days_ago=1):
+        return Workout.objects.create(
+            user=self.user,
+            sport_type='Ride',
+            start_datetime=timezone.now() - datetime.timedelta(days=days_ago),
+            duration=datetime.timedelta(hours=hours),
+            intensity_category=2,
+        )
+
+    def test_estimates_use_the_full_duration(self):
+        short, long = self.add_ride(hours=3), self.add_ride(hours=30)
+        self.assertEqual(long.duration_seconds, 30 * 60 * 60)
+        self.assertEqual(long.duration_minutes, 30 * 60)
+        self.assertAlmostEqual(float(long.kcal), 10 * float(short.kcal), places=1)
+        self.assertAlmostEqual(float(long.distance), 10 * float(short.distance), places=1)
+
+    def test_weekly_email_with_more_than_a_day_of_workouts(self):
+        for days_ago in range(1, 6):
+            self.add_ride(hours=5, days_ago=days_ago)
+        emails = 'custom_user.emails.celery_emails'
+        with (
+            mock.patch(f'{emails}.openai_quote', return_value=None),
+            mock.patch(f'{emails}.send_email'),
+            mock.patch(f'{emails}.render_to_string', return_value='') as render,
+        ):
+            weekly_email(self.user.pk)
+        minutes = render.call_args.args[1]['goals']['minutes']
+        self.assertEqual(minutes, {'recorded': 25 * 60, 'target': 150, 'percent': 100})

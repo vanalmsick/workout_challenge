@@ -172,11 +172,11 @@ class Workout(models.Model):
 
     @property
     def duration_seconds(self):
-        return self.duration.seconds
+        return int(self.duration.total_seconds())
 
     @property
     def duration_minutes(self):
-        return self.duration.seconds // 60
+        return int(self.duration.total_seconds()) // 60
 
     def __str__(self):
         """str print-out of model entry"""
@@ -212,8 +212,8 @@ class Workout(models.Model):
             # Subtract the steps from walks and runs from the daily total steps to not double count
             recorded_walks = Workout.objects.filter(user=self.user, start_datetime__date=self.start_datetime, sport_type__in=SPORT_TYPE_WALK_LST).aggregate(duration=Sum('duration'))['duration']
             recorded_runs = Workout.objects.filter(user=self.user, start_datetime__date=self.start_datetime, sport_type__in=SPORT_TYPE_RUN_LST).aggregate(duration=Sum('duration'))['duration']
-            recorded_steps_walks = 0 if recorded_walks is None else 6_000 / (60 * 60) * recorded_walks.seconds
-            recorded_steps_runs = 0 if recorded_runs is None else 10_000 / (60 * 60) * recorded_runs.seconds
+            recorded_steps_walks = 0 if recorded_walks is None else 6_000 / (60 * 60) * recorded_walks.total_seconds()
+            recorded_steps_runs = 0 if recorded_runs is None else 10_000 / (60 * 60) * recorded_runs.total_seconds()
             self.distance = 0.82 * scaling_distance * max(self.steps - recorded_steps_walks - recorded_steps_runs, 0) / 1000
             base_duration_seconds = self.distance * (1 / scaling_distance) / 5 * 60 * 60
             self.duration = datetime.timedelta(seconds=base_duration_seconds)
@@ -226,7 +226,7 @@ class Workout(models.Model):
         if self.sport_type in ["Ride", "EBikeRide", "GravelRide", "Handcycle", "Velomobile", "VirtualRide", "MountainBikeRide", "EMountainBikeRide", "Run", "TrailRun", "VirtualRun", "Walk"]:
             # estimate distance using database MET values
             if self.distance is None or self.distance == "":
-                self.distance = SPORT_MET.get(self.sport_type, SPORT_MET['Workout'])[self.intensity_category] * (self.duration.seconds / (60 * 60)) * scaling_distance # default human 1000m scaled up/down by scaler
+                self.distance = SPORT_MET.get(self.sport_type, SPORT_MET['Workout'])[self.intensity_category] * (self.duration.total_seconds() / (60 * 60)) * scaling_distance # default human 1000m scaled up/down by scaler
 
         # default intensity 2
         if self.intensity_category is None or self.intensity_category == "":
@@ -234,7 +234,7 @@ class Workout(models.Model):
 
         # estimate kcal using database MET values
         if self.kcal is None or self.kcal == "":
-            self.kcal = SPORT_MET.get(self.sport_type, SPORT_MET['Workout'])[self.intensity_category] * 75 * (self.duration.seconds / (60 * 60)) * scaling_kcal # default human 75kg scaled up/down by scaler
+            self.kcal = SPORT_MET.get(self.sport_type, SPORT_MET['Workout'])[self.intensity_category] * 75 * (self.duration.total_seconds() / (60 * 60)) * scaling_kcal # default human 75kg scaled up/down by scaler
 
         super().save(*args, **kwargs)
         changed = self.get_changed_fields()

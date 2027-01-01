@@ -315,7 +315,7 @@ def weekly_email(user_pk):
 
     email_subject = 'Workout Challenge - Your Weekly Update!'
 
-    recorded_total_duration = 0 if workout_7day_stats["total_duration"] is None else (workout_7day_stats["total_duration"].seconds // 60)
+    recorded_total_duration = 0 if workout_7day_stats["total_duration"] is None else (int(workout_7day_stats["total_duration"].total_seconds()) // 60)
     recorded_total_distance = 0 if workout_7day_stats["total_distance"] is None else workout_7day_stats["total_distance"]
     recorded_distinct_days = 0 if workout_7day_stats["distinct_days"] is None else workout_7day_stats["distinct_days"]
 
